@@ -13,6 +13,14 @@ import { SUPPORTED_SUBJECTS } from "@/types/subjects";
 type AnswerMap = Record<string, string>;
 type TutorHintMap = Record<string, string>;
 
+type AiGradeResult = {
+  isCorrect: boolean;
+  reason: string;
+  gradedByAi: boolean;
+};
+
+type AiGradeResultMap = Record<string, AiGradeResult>;
+
 const SUBJECT_FILTERS = ["全部科目", ...SUPPORTED_SUBJECTS] as const;
 const GRADE_FILTERS = ["全部年級", "國一", "國二", "國三"] as const;
 
@@ -308,6 +316,50 @@ function isSameAnswer(studentAnswer: string, correctAnswer: string) {
   return isShortTextAcceptable(student, correct);
 }
 
+function shouldUseAiGrading(question: QuestionItem, studentAnswer: string) {
+  return (
+    question.question_type === "簡答題" &&
+    studentAnswer.trim().length > 0 &&
+    !isSameAnswer(studentAnswer, question.answer)
+  );
+}
+
+async function gradeAnswerWithAi(question: QuestionItem, studentAnswer: string) {
+  const response = await fetch("/api/grade-answer", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      grade: question.grade,
+      subject: question.subject,
+      unit: question.unit,
+      knowledgePoint: question.knowledge_point,
+      questionType: question.question_type,
+      questionText: question.question_text,
+      options: question.options,
+      answer: question.answer,
+      explanation: question.explanation,
+      studentAnswer,
+    }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(result.error || "AI 判分失敗");
+  }
+
+  return {
+    isCorrect: Boolean(result.isCorrect),
+    reason:
+      typeof result.reason === "string" && result.reason.trim()
+        ? result.reason.trim()
+        : "AI 已完成判分。",
+    gradedByAi: true,
+  };
+}
+
 function getWrongAnswerSaveMessage({
   wrongCount,
   savedCount,
@@ -356,6 +408,7 @@ export default function PracticePage() {
   const [wrongSavedCount, setWrongSavedCount] = useState(0);
 
   const [tutorHints, setTutorHints] = useState<TutorHintMap>({});
+  const [aiGradeResults, setAiGradeResults] = useState<AiGradeResultMap>({});
   const [loadingHintQuestionId, setLoadingHintQuestionId] = useState<
     string | null
   >(null);
@@ -368,6 +421,7 @@ export default function PracticePage() {
     setQuestions([]);
     setAnswers({});
     setTutorHints({});
+    setAiGradeResults({});
     setIsSubmitted(false);
     setWrongSavedCount(0);
     setMessage("");
@@ -407,6 +461,7 @@ export default function PracticePage() {
     setWrongSavedCount(0);
     setAnswers({});
     setTutorHints({});
+    setAiGradeResults({});
     setLoadingHintQuestionId(null);
 
     try {
@@ -442,6 +497,12 @@ export default function PracticePage() {
   }
 
   function isCorrect(question: QuestionItem) {
+    const aiGrade = aiGradeResults[question.id];
+
+    if (aiGrade) {
+      return aiGrade.isCorrect;
+    }
+
     const studentAnswer = answers[question.id] ?? "";
     return isSameAnswer(studentAnswer, question.answer);
   }
@@ -450,14 +511,51 @@ export default function PracticePage() {
     if (isSubmittingAnswers) return;
 
     setIsSubmittingAnswers(true);
-    setMessage("");
+    setMessage("正在批改，簡答題可能需要 AI 判分，請稍候...");
 
-    const wrongQuestions = questions.filter((question) => !isCorrect(question));
-
-    let savedCount = 0;
-    let saveFailed = false;
+    const nextAiGradeResults: AiGradeResultMap = {};
+    const correctMap: Record<string, boolean> = {};
 
     try {
+      for (const question of questions) {
+        const studentAnswer = answers[question.id] ?? "";
+        const localCorrect = isSameAnswer(studentAnswer, question.answer);
+
+        if (localCorrect) {
+          correctMap[question.id] = true;
+          continue;
+        }
+
+        if (shouldUseAiGrading(question, studentAnswer)) {
+          try {
+            const aiResult = await gradeAnswerWithAi(question, studentAnswer);
+            nextAiGradeResults[question.id] = aiResult;
+            correctMap[question.id] = aiResult.isCorrect;
+          } catch {
+            nextAiGradeResults[question.id] = {
+              isCorrect: false,
+              reason:
+                "AI 判分暫時失敗，因此這題先依標準答案判斷，請查看詳解確認。",
+              gradedByAi: true,
+            };
+            correctMap[question.id] = false;
+          }
+
+          continue;
+        }
+
+        correctMap[question.id] = false;
+      }
+
+      setAiGradeResults(nextAiGradeResults);
+
+      const wrongQuestions = questions.filter(
+        (question) => !correctMap[question.id],
+      );
+
+      let savedCount = 0;
+      let saveFailed = false;
+
       const results = await Promise.allSettled(
         wrongQuestions.map((question) =>
           saveWrongAnswer({
@@ -493,11 +591,7 @@ export default function PracticePage() {
       setWrongSavedCount(0);
       setIsSubmitted(true);
       setMessage(
-        getWrongAnswerSaveMessage({
-          wrongCount: wrongQuestions.length,
-          savedCount: 0,
-          saveFailed: true,
-        }),
+        "測驗已完成，但批改或錯題保存過程發生問題。請重新整理或重新登入後再試。",
       );
     } finally {
       setIsSubmittingAnswers(false);
@@ -598,7 +692,7 @@ export default function PracticePage() {
               </h1>
 
               <p className="mt-4 max-w-2xl text-base leading-8 text-slate-600">
-                依科目、年級與題型從題庫抽題練習。作答後系統會立即批改，答錯的題目會自動加入個人錯題庫。
+                依科目、年級與題型從題庫抽題練習。作答後系統會立即批改，簡答題會在需要時交由 AI 判斷語意是否正確。
               </p>
             </div>
 
@@ -825,6 +919,7 @@ export default function PracticePage() {
               const studentAnswer = answers[question.id] ?? "";
               const correct = isCorrect(question);
               const tutorHint = tutorHints[question.id];
+              const aiGrade = aiGradeResults[question.id];
               const isLoadingHint = loadingHintQuestionId === question.id;
               const questionStyle =
                 QUESTION_TYPE_STYLES[
@@ -942,6 +1037,19 @@ export default function PracticePage() {
                         >
                           {correct ? "🎉 答對了" : "🧩 答錯了，請看詳解"}
                         </p>
+
+                        {aiGrade && (
+                          <div
+                            className={`mt-3 rounded-2xl px-4 py-3 text-sm leading-6 ${
+                              aiGrade.isCorrect
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-white/80 text-slate-700"
+                            }`}
+                          >
+                            <p className="font-black">AI 判分理由</p>
+                            <p className="mt-1">{aiGrade.reason}</p>
+                          </div>
+                        )}
 
                         {!correct && (
                           <>
