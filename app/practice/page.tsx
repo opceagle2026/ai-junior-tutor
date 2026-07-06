@@ -92,7 +92,21 @@ function removeChoicePrefix(value: string) {
 }
 
 function normalizeAnswer(value: string) {
-  return value.trim().toLowerCase();
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[，。！？；：、,.!?;:]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeMathAnswer(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[＝]/g, "=")
+    .replace(/[。,.，]/g, "");
 }
 
 function normalizeCount(value: number) {
@@ -109,6 +123,148 @@ function normalizeCount(value: number) {
 
 function getTotalQuestionCount(counts: QuestionTypeCounts) {
   return counts.選擇題 + counts.填充題 + counts.計算題 + counts.簡答題;
+}
+
+function extractAssignmentValue(value: string) {
+  const normalized = normalizeMathAnswer(value);
+  const match = normalized.match(/^[a-z]\s*=\s*(-?\d+(\.\d+)?)$/i);
+
+  return match?.[1] ?? "";
+}
+
+function extractFirstNumber(value: string) {
+  const normalized = normalizeMathAnswer(value);
+  const match = normalized.match(/-?\d+(\.\d+)?/);
+
+  return match?.[0] ?? "";
+}
+
+function isNumericEquivalent(studentAnswer: string, correctAnswer: string) {
+  const studentAssignmentValue = extractAssignmentValue(studentAnswer);
+  const correctAssignmentValue = extractAssignmentValue(correctAnswer);
+
+  const studentNumber =
+    studentAssignmentValue || extractFirstNumber(studentAnswer);
+  const correctNumber =
+    correctAssignmentValue || extractFirstNumber(correctAnswer);
+
+  if (!studentNumber || !correctNumber) {
+    return false;
+  }
+
+  return Number(studentNumber) === Number(correctNumber);
+}
+
+function normalizeEnglishWord(value: string) {
+  const word = value.toLowerCase();
+
+  if (word === "raining") return "rain";
+  if (word === "rainy") return "rain";
+  if (word === "rained") return "rain";
+  if (word === "rains") return "rain";
+  if (word === "dictionaries") return "dictionary";
+  if (word === "checking") return "check";
+  if (word === "checked") return "check";
+  if (word === "guessed") return "guess";
+  if (word === "guessing") return "guess";
+  if (word === "looked") return "look";
+  if (word === "looking") return "look";
+
+  return word;
+}
+
+function getMeaningfulTokens(value: string) {
+  const stopWords = new Set([
+    "a",
+    "an",
+    "the",
+    "is",
+    "are",
+    "am",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "to",
+    "of",
+    "for",
+    "from",
+    "in",
+    "on",
+    "at",
+    "and",
+    "or",
+    "but",
+    "about",
+    "it",
+    "this",
+    "that",
+    "these",
+    "those",
+    "you",
+    "your",
+    "can",
+    "could",
+    "should",
+    "would",
+    "will",
+    "try",
+    "using",
+    "use",
+    "with",
+    "someone",
+    "help",
+    "there",
+    "their",
+    "they",
+    "them",
+    "by",
+    "as",
+    "into",
+    "than",
+    "then",
+    "so",
+  ]);
+
+  return normalizeAnswer(value)
+    .replace(/[^a-z0-9\u4e00-\u9fff\s]/gi, " ")
+    .split(/\s+/)
+    .map(normalizeEnglishWord)
+    .filter((token) => token.length > 1 && !stopWords.has(token));
+}
+
+function isShortTextAcceptable(studentAnswer: string, correctAnswer: string) {
+  const student = normalizeAnswer(studentAnswer);
+  const correct = normalizeAnswer(correctAnswer);
+
+  if (!student || !correct) {
+    return false;
+  }
+
+  if (student === correct) {
+    return true;
+  }
+
+  if (correct.includes(student) || student.includes(correct)) {
+    return true;
+  }
+
+  const studentTokens = getMeaningfulTokens(student);
+  const correctTokens = getMeaningfulTokens(correct);
+
+  if (studentTokens.length === 0 || correctTokens.length === 0) {
+    return false;
+  }
+
+  const correctTokenSet = new Set(correctTokens);
+  const matchedCount = studentTokens.filter((token) =>
+    correctTokenSet.has(token),
+  ).length;
+
+  const matchRatio = matchedCount / studentTokens.length;
+
+  return matchedCount >= 1 && matchRatio >= 0.5;
 }
 
 function isSameAnswer(studentAnswer: string, correctAnswer: string) {
@@ -145,7 +301,11 @@ function isSameAnswer(studentAnswer: string, correctAnswer: string) {
     return true;
   }
 
-  return normalizeAnswer(student) === normalizeAnswer(correct);
+  if (isNumericEquivalent(student, correct)) {
+    return true;
+  }
+
+  return isShortTextAcceptable(student, correct);
 }
 
 function getWrongAnswerSaveMessage({
