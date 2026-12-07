@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useState } from "react";
 import {
   fetchPracticeQuestions,
@@ -917,6 +918,7 @@ export default function PracticePage() {
           <section className="space-y-5">
             {questions.map((question, index) => {
               const studentAnswer = answers[question.id] ?? "";
+              const display = getExamQuestionDisplay(question);
               const correct = isCorrect(question);
               const tutorHint = tutorHints[question.id];
               const aiGrade = aiGradeResults[question.id];
@@ -963,10 +965,15 @@ export default function PracticePage() {
                       <span className="rounded-full bg-emerald-100 px-3 py-1 font-medium text-emerald-700">
                         {question.difficulty}
                       </span>
+                      {display.label && (
+                        <span className="rounded-full bg-amber-100 px-3 py-1 font-medium text-amber-900">
+                          {display.label}
+                        </span>
+                      )}
                     </div>
 
                     <p className="whitespace-pre-wrap text-lg font-bold leading-8 text-slate-900">
-                      {question.question_text}
+                      {display.text}
                     </p>
 
                     {Array.isArray(question.options) &&
