@@ -4,7 +4,7 @@ import {
   generateAiTextFromInlineData,
 } from "@/lib/aiProvider";
 import { getGeminiErrorMessage } from "@/lib/geminiError";
-import { supabase } from "@/lib/supabaseClient";
+import { getTutorEditorSession } from "@/lib/tutor-editor-session";
 import {
   isSupportedSubject,
   SUBJECT_UNITS,
@@ -72,6 +72,10 @@ function buildSupportedSubjectText() {
 }
 
 export async function POST(request: NextRequest) {
+  const gate = await getTutorEditorSession();
+  if (gate.response) return gate.response;
+  const supabase = gate.client;
+
   let sourceId: string | undefined;
 
   try {
