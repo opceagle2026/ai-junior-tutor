@@ -8,4 +8,5 @@ if (!geminiApiKey) {
 
 export const genAI = new GoogleGenerativeAI(geminiApiKey);
 
-export const GEMINI_MODEL = "gemini-2.0-flash";
+export const GEMINI_MODEL =
+  process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
