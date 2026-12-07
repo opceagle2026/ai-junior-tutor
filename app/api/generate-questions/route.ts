@@ -4,7 +4,7 @@ import { getGeminiErrorMessage } from "@/lib/geminiError";
 import { supabase } from "@/lib/supabaseClient";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
-import { allocation, enforceAllocation, PICK_GRADES, readPick, type PickFacet } from "@/lib/question-picker";
+import { ALL_EXAM_UNITS, EXAM_SCOPE, enforceAllocation, PICK_GRADES, readPick, targetCounts, type PickFacet } from "@/lib/question-picker";
 import {
   isSupportedSubject,
   SUBJECT_UNITS,
@@ -13,6 +13,7 @@ import {
 } from "@/types/subjects";
 
 type GeneratedQuestion = {
+  materialKey?: string;
   knowledgePoint: string;
   questionType: string;
   difficulty: string;
@@ -308,22 +309,27 @@ export async function POST(request: NextRequest) {
     isPicker=body.filters!==undefined;
     const pick = body.filters === undefined ? null : readPick(body.filters,body.count,SUPPORTED_SUBJECTS);
     if (body.filters !== undefined && (!pick || body.sourceId !== undefined)){
-      return NextResponse.json({ error:"請選擇年級、科目、單元與題型；總題數須不少於已選題型，且最多 30 題。" },{status:400});
+      return NextResponse.json({ error:"請選擇年級、科目、單元並填各題型題數；至少 1 題，合計最多 30 題。" },{status:400});
     }
     const count = pick?.count ?? normalizeQuestionCount(body.count ?? 10);
     const client = pick ? await pickerClient() : supabase;
     if(!client) return NextResponse.json({error:"請以管理帳號登入。"},{status:403});
     if(!pick && !body.sourceId)return NextResponse.json({error:"缺少 sourceId"},{status:400});
-    const base=client.from("sources").select("id,grade,subject,unit,knowledge_points,summary,extracted_text");
-    const {data:source,error:sourceError}=await (pick
-      ? base.eq("status","completed").gt("file_size",0).eq("grade",pick.grade).eq("subject",pick.subject).eq("unit",pick.unit)
-        .or("extracted_text.not.is.null,summary.not.is.null").order("created_at",{ascending:false}).order("id").limit(8)
-        .then(({data,error})=>({data:data?.find(row=>row.extracted_text?.trim()||row.summary?.trim())??null,error}))
-      : base.eq("id",body.sourceId).single());
-    if (sourceError) {
-      if(pick)return NextResponse.json({error:"目前無法比對選題條件。"}, {status:503});
-      throw new Error(sourceError.message);
-    }
+    const fields="id,grade,subject,unit,knowledge_points,summary,extracted_text";
+    const exam=pick?.grade===EXAM_SCOPE;
+    const pickResults=pick?await Promise.all((exam?[...PICK_GRADES]:[pick.grade]).map(async grade=>{
+      const query=client.from("sources").select(fields).eq("status","completed").gt("file_size",0).eq("grade",grade).eq("subject",pick.subject);
+      const {data,error}=await (exam&&pick.unit===ALL_EXAM_UNITS?query:query.eq("unit",pick.unit))
+        .or("extracted_text.not.is.null,summary.not.is.null").order("created_at",{ascending:false}).order("id").limit(8);
+      const valid=(data??[]).filter(row=>row.unit!=="AI 尚未分析"&&(row.extracted_text?.trim()||row.summary?.trim()));
+      const rows=valid.filter((row,index)=>valid.findIndex(other=>other.unit===row.unit)===index).slice(0,exam&&pick.unit===ALL_EXAM_UNITS?2:1);
+      return {rows,error};
+    })):null;
+    if(pickResults?.some(r=>r.error))return NextResponse.json({error:"目前無法比對選題條件。"}, {status:503});
+    const legacy=pick?null:await client.from("sources").select(fields).eq("id",body.sourceId).single();
+    if(legacy?.error)throw new Error(legacy.error.message);
+    const materials=pickResults?pickResults.flatMap(r=>r.rows):legacy?.data?[legacy.data]:[];
+    const source=materials[0];
     if(!source)return NextResponse.json({error:"沒有符合這組條件的已分析資料，未送出 AI 出題。"}, {status:422});
 
     if (!source.extracted_text && !source.summary) {
@@ -347,7 +353,20 @@ export async function POST(request: NextRequest) {
       ? source.knowledge_points.join("、")
       : "";
 
-    const targets=pick?allocation(pick.types,pick.count):null;
+    const targets=pick?targetCounts(pick):null;
+    const neededGrades=Math.min(count,new Set(materials.map(row=>row.grade)).size);
+    const sourceByKey=new Map(materials.map((row,i)=>["M"+(i+1),row]));
+    const materialText=exam?[...sourceByKey].map(([key,row])=>[
+      key+"｜"+row.grade+"｜"+row.unit,
+      String(row.summary??"").slice(0,800),
+      String(row.extracted_text??"").slice(0,2200)
+    ].join("\n")).join("\n\n"):`年級：${source.grade}
+單元：${source.unit}
+知識點：${knowledgePoints}
+教材摘要：
+${source.summary || ""}
+教材主要文字：
+${source.extracted_text || ""}`;
     const prompt = `
 你是一位熟悉台灣國中課程與國中會考命題方向的家教老師。
 
@@ -363,6 +382,7 @@ ${SUPPORTED_SUBJECTS.join("、")}
 5. 題目必須符合台灣國中程度。
 6. 題目只能根據教材內容、教材摘要、單元與知識點產生，不要超出範圍太多。
 7. 請產生 ${count} 題。
+${exam?"會考全年級模式：優先均衡涵蓋已提供的年級，至少涵蓋 "+neededGrades+" 個不同年級。每題必填 materialKey（依該題的資料段標籤，例如 M1），不得自造標籤；僅用下列對應段落中的內容。":""}
 8. 如果教材內容不足，請產生最貼近教材主題的國中基礎練習題。
 9. 題目文字要清楚，避免只寫「下列何者正確」但沒有情境。
 10. ${targets ? "題型與題數必須完全符合：" + targets.map(([name,n])=>name+" "+n+" 題").join("、")+"。不得引入未選的題型。" : "questionType 只能使用：選擇題、填充題、計算題、簡答題。"}
@@ -406,38 +426,39 @@ ${suggestedUnits}
   "tags": ["標籤1", "標籤2"]
 }
 
-教材資訊：
-年級：${source.grade}
-科目：${subject}
-單元：${source.unit}
-知識點：${knowledgePoints}
-
-教材摘要：
-${source.summary || ""}
-
-教材主要文字：
-${source.extracted_text || ""}
+可用教材內容：
+${materialText}
 `;
 
     const text = await generateAiText(prompt);
 
     const candidates = safeJsonParse(text)
-      .map(normalizeQuestion)
-      .filter((question): question is GeneratedQuestion => question !== null);
+      .map(raw=>{
+        if(!raw||typeof raw!=="object"||typeof raw.questionText!=="string")return null;
+        if(exam&&(!raw.materialKey || !sourceByKey.has(raw.materialKey)))return null;
+        const entry=normalizeQuestion(raw);
+        return entry?{...entry,materialKey:raw.materialKey}:null;
+      })
+      .filter(question => question !== null);
 
     const questions=targets?enforceAllocation(candidates,targets):candidates;
     if(pick&&!questions)return NextResponse.json({error:"AI 未產出符合所選題型及題數的完整題組，沒有寫入題庫。"}, {status:422});
+    if(exam&&questions&&new Set(questions.map(q=>sourceByKey.get(q.materialKey??"")?.grade)).size<neededGrades){
+      return NextResponse.json({error:"AI 題組未涵蓋足夠的可用年級，沒有寫入題庫。"}, {status:422});
+    }
     if (!questions || questions.length === 0) {
       throw new Error(
         "AI 沒有產生有效題目。請重新產生，或確認教材內容是否足夠。",
       );
     }
 
-    const rows = questions.map((question) => ({
-      source_id: source.id,
+    const rows = questions.map((question) => {
+      const material=exam?sourceByKey.get(question.materialKey??"")!:source;
+      return {
+      source_id: material.id,
       subject,
-      grade: source.grade,
-      unit: source.unit,
+      grade: material.grade,
+      unit: material.unit,
       knowledge_point: question.knowledgePoint,
       question_type: question.questionType,
       difficulty: question.difficulty,
@@ -447,7 +468,7 @@ ${source.extracted_text || ""}
       explanation: question.explanation,
       tags: question.tags,
       approved: false,
-    }));
+    };});
 
     const { data, error } = await client
       .from("questions")
