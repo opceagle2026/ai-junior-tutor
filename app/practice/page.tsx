@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { RemediationLinks } from "@/components/RemediationLinks";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useState } from "react";
 import {
@@ -1076,6 +1077,8 @@ export default function PracticePage() {
                                 {question.explanation}
                               </p>
                             </div>
+
+                            <RemediationLinks question={question} />
 
                             <button
                               type="button"
