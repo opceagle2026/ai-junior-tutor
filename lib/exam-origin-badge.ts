@@ -7,6 +7,9 @@ export function getExamQuestionDisplay(question: QuestionOrigin) {
   }
 
   const tags = Array.isArray(question.tags) ? question.tags : [];
+  if (tags.includes("會員投稿") && tags.includes("已審核")) {
+    return { label: tags.includes("新增") ? "新增｜會員投稿（已審核）" : "會員投稿（已審核）", text: question.question_text };
+  }
   const year = tags.map((tag) => /^民國(\d{3})年$/u.exec(tag)?.[1]).find(Boolean);
   const number = tags.map((tag) => /^原題題號：(\d{1,3})$/u.exec(tag)?.[1]).find(Boolean);
   const label = tags.includes("原題") && tags.includes("國中教育會考") && year && number

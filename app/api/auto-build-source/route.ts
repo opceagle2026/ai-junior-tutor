@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGeminiErrorMessage } from "@/lib/geminiError";
+import { POST as analyze } from "@/app/api/analyze-source/route";
+import { POST as generate } from "@/app/api/generate-questions/route";
+import { getTutorEditorSession } from "@/lib/tutor-editor-session";
 
 export async function POST(request: NextRequest) {
+  const gate = await getTutorEditorSession();
+  if (gate.response) return gate.response;
   try {
     const { sourceId } = await request.json();
 
@@ -16,22 +21,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const siteUrl =
-      process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
-
-    // 1. AI 分析教材
-    const analyzeResponse = await fetch(
-      `${siteUrl}/api/analyze-source`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          sourceId,
-        }),
-      }
-    );
+    // Dispatch in-process so the original authenticated request context is retained.
+    const nested = (path: string, input: object) => new NextRequest(new URL(path, request.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const analyzeResponse = await analyze(nested("/api/analyze-source", { sourceId }));
 
     const analyzeResult = await analyzeResponse.json();
 
@@ -42,19 +38,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. AI 出題
-    const questionResponse = await fetch(
-      `${siteUrl}/api/generate-questions`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          sourceId,
-          count: 10,
-        }),
-      }
-    );
+    const questionResponse = await generate(nested("/api/generate-questions", { sourceId, count: 10 }));
 
     const questionResult = await questionResponse.json();
 

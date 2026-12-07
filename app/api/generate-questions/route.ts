@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateAiText } from "@/lib/aiProvider";
 import { getGeminiErrorMessage } from "@/lib/geminiError";
-import { supabase } from "@/lib/supabaseClient";
-import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import { getTutorEditorSession } from "@/lib/tutor-editor-session";
 import { ALL_EXAM_UNITS, EXAM_SCOPE, enforceAllocation, PICK_GRADES, questionFingerprint, readPick, targetCounts, type PickFacet } from "@/lib/question-picker";
 import {
   isSupportedSubject,
@@ -271,22 +269,10 @@ function normalizeQuestion(question: GeneratedQuestion): GeneratedQuestion | nul
   };
 }
 
-async function pickerClient() {
-  const store = await cookies();
-  const client = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {cookies:{getAll:()=>store.getAll(),setAll:(values)=>{for(const {name,value,options} of values) store.set(name,value,options);}}},
-  );
-  const {data:{user},error}=await client.auth.getUser();
-  if(error||!user)return null;
-  const {data:profile,error:profileError}=await client.from("profiles").select("role").eq("id",user.id).maybeSingle();
-  return !profileError && ["admin","teacher"].includes(profile?.role??"")?client:null;
-}
-
 export async function GET() {
-  const client=await pickerClient();
-  if(!client)return NextResponse.json({error:"請以管理帳號登入。"}, {status:403});
+  const session=await getTutorEditorSession();
+  if(session.response)return session.response;
+  const client=session.client;
   const unique=new Map<string,PickFacet>();
   for(let offset=0;offset<10000;offset+=500){
     const {data,error}=await client.from("sources").select("grade,subject,unit")
@@ -303,6 +289,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const session=await getTutorEditorSession();
+  if(session.response)return session.response;
+  const client=session.client;
   let isPicker=false;
   try {
     const body = await request.json();
@@ -312,8 +301,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error:"請選擇年級、科目、單元並填各題型題數；各題型須填正整數，每批最多 30 題；大量出題由系統分批。" },{status:400});
     }
     const count = pick?.count ?? normalizeQuestionCount(body.count ?? 10);
-    const client = pick ? await pickerClient() : supabase;
-    if(!client) return NextResponse.json({error:"請以管理帳號登入。"},{status:403});
     if(!pick && !body.sourceId)return NextResponse.json({error:"缺少 sourceId"},{status:400});
     const fields="id,grade,subject,unit,knowledge_points,summary,extracted_text";
     const exam=pick?.grade===EXAM_SCOPE;

@@ -8,6 +8,24 @@ import type { SourceItem } from "@/types/sources";
 
 const adminCards = [
   {
+    href: "/admin/source-upload",
+    icon: "📄",
+    title: "管理員上傳教材",
+    description: "保留原有教材上傳與後續 AI 分析流程。",
+    action: "上傳管理教材 →",
+    iconClass: "from-sky-400 to-blue-500",
+    actionClass: "text-sky-700",
+  },
+  {
+    href: "/admin/submissions",
+    icon: "📥",
+    title: "會員投稿審核",
+    description: "查看私人待審附件、退件或逐題核准入庫。",
+    action: "開啟審核清單 →",
+    iconClass: "from-emerald-400 to-teal-500",
+    actionClass: "text-emerald-700",
+  },
+  {
     href: "/admin/exam-catalog",
     icon: "📚",
     title: "國中試題蒐整中心",
