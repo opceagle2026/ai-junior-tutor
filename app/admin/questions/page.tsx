@@ -4,8 +4,7 @@ import Link from "next/link";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useEffect, useMemo, useState } from "react";
 import { fetchQuestions, type QuestionItem } from "@/lib/questions";
-import { fetchSources } from "@/lib/sources";
-import type { SourceItem } from "@/types/sources";
+import { PICK_GRADES, PICK_TYPES, type PickFacet, type PickType } from "@/lib/question-picker";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
 
 const SUBJECT_FILTERS = ["全部科目", ...SUPPORTED_SUBJECTS] as const;
@@ -47,9 +46,16 @@ function getQuestionTypeStyle(questionType: string) {
 }
 
 export default function QuestionsPage() {
-  const [sources, setSources] = useState<SourceItem[]>([]);
+  const [facets,setFacets]=useState<PickFacet[]>([]);
+  const [pickGrade,setPickGrade]=useState("");
+  const [pickSubject,setPickSubject]=useState("");
+  const [pickUnit,setPickUnit]=useState("");
+  const [pickTypes,setPickTypes]=useState<PickType[]>(["選擇題"]);
+  const [pickerState,setPickerState]=useState("載入選題條件…");
+  const subjects=[...new Set(facets.filter(x=>x.grade===pickGrade).map(x=>x.subject))];
+  const units=[...new Set(facets.filter(x=>x.grade===pickGrade&&x.subject===pickSubject).map(x=>x.unit))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
+  const pickGrades=PICK_GRADES.filter(g=>facets.some(x=>x.grade===g));
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
-  const [selectedSourceId, setSelectedSourceId] = useState("");
   const [questionCount, setQuestionCount] = useState(10);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isLoadingQuestions, setIsLoadingQuestions] = useState(true);
@@ -89,31 +95,23 @@ export default function QuestionsPage() {
   }
 
   useEffect(() => {
-    async function load() {
-      try {
-        const data = await fetchSources();
-
-        const completedSources = data.filter(
-          (item) => item.status === "completed",
-        );
-
-        setSources(completedSources);
-
-        if (completedSources.length > 0) {
-          setSelectedSourceId(completedSources[0].id);
-        }
-
-        await loadQuestions();
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : "載入資料失敗");
-      }
-    }
-
-    void load();
+    const controller=new AbortController();
+    void fetchQuestions().then(data=>{if(!controller.signal.aborted)setQuestions(data);})
+      .catch(()=>{if(!controller.signal.aborted)setMessage("載入題庫失敗");})
+      .finally(()=>{if(!controller.signal.aborted)setIsLoadingQuestions(false);});
+    void fetch("/api/generate-questions",{signal:controller.signal})
+      .then(async response=>{
+        if(!response.ok)throw Error();
+        const {facets}=await response.json();
+        if(!Array.isArray(facets))throw Error();
+        setFacets(facets);
+        setPickerState(facets.length?"":"目前沒有可出題的組合。");
+      }).catch(()=>{if(!controller.signal.aborted)setPickerState("暫時無法載入選題條件，請重新整理頁面。");});
+    return ()=>controller.abort();
   }, []);
 
   async function handleGenerate() {
-    if (!selectedSourceId) return;
+    if (!pickUnit || !pickGrade || !pickSubject || !pickTypes.length || questionCount<pickTypes.length || isGenerating) return;
 
     setIsGenerating(true);
     setMessage("");
@@ -123,9 +121,10 @@ export default function QuestionsPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "X-Question-Picker":"1",
         },
         body: JSON.stringify({
-          sourceId: selectedSourceId,
+          filters:{grade:pickGrade,subject:pickSubject,unit:pickUnit,types:pickTypes},
           count: questionCount,
         }),
       });
@@ -262,7 +261,7 @@ export default function QuestionsPage() {
                 </span>
               </p>
               <p className="mt-3 text-sm leading-6 text-white/85">
-                目前顯示 {filteredQuestions.length} 題；已分析教材 {sources.length} 份。
+                目前顯示 {filteredQuestions.length} 題。
               </p>
             </div>
           </div>
@@ -288,37 +287,40 @@ export default function QuestionsPage() {
               </div>
 
               <h2 className="text-2xl font-black tracking-tight text-slate-900">
-                從已分析教材建立題目
+                設定 AI 出題
               </h2>
 
               <p className="text-sm leading-6 text-slate-600">
-                選擇已完成 AI 分析的教材，系統會依內容自動建立題目。單次最多產生 30 題。
+                選擇出題條件，單次最多 30 題。
               </p>
             </div>
 
             <div className="mt-5 grid gap-4 rounded-3xl border border-slate-100 bg-slate-50/80 p-5">
-              <label className="flex flex-col gap-2">
-                <span className="text-sm font-bold text-slate-700">
-                  選擇教材
-                </span>
-
-                <select
-                  value={selectedSourceId}
-                  onChange={(event) => setSelectedSourceId(event.target.value)}
-                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
-                >
-                  {sources.length === 0 ? (
-                    <option value="">尚無已分析教材</option>
-                  ) : (
-                    sources.map((source) => (
-                      <option key={source.id} value={source.id}>
-                        {source.title}｜{source.grade}｜{source.subject}｜
-                        {source.unit}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </label>
+              {pickerState && <p role="status" className="text-sm text-slate-600">{pickerState}</p>}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="grid gap-1 text-sm font-bold">年級
+                  <select value={pickGrade} onChange={e=>{setPickGrade(e.target.value);setPickSubject("");setPickUnit("");}} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                    <option value="">請選年級</option>{pickGrades.map(g=><option key={g}>{g}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-bold">科目
+                  <select value={pickSubject} disabled={!pickGrade} onChange={e=>{setPickSubject(e.target.value);setPickUnit("");}} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                    <option value="">請選科目</option>{subjects.map(v=><option key={v}>{v}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-bold">單元
+                  <select value={pickUnit} disabled={!pickSubject} onChange={e=>setPickUnit(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                    <option value="">請選單元</option>{units.map(v=><option key={v}>{v}</option>)}
+                  </select>
+                </label>
+              </div>
+              <fieldset>
+                <legend className="mb-2 text-sm font-bold">題型（可複選）</legend>
+                <div className="flex flex-wrap gap-3">{PICK_TYPES.map(v=><label key={v} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={pickTypes.includes(v)} onChange={e=>setPickTypes(previous=>e.target.checked?[...previous,v]:previous.filter(x=>x!==v))}/>{v}
+                </label>)}</div>
+                {questionCount<pickTypes.length&&<p className="mt-2 text-xs text-amber-800">總題數不能少於已選題型數。</p>}
+              </fieldset>
 
               <div className="grid gap-4 sm:grid-cols-[180px_1fr] sm:items-end">
                 <label className="flex flex-col gap-2">
@@ -344,7 +346,7 @@ export default function QuestionsPage() {
                   <button
                     type="button"
                     onClick={handleGenerate}
-                    disabled={!selectedSourceId || isGenerating}
+                    disabled={!pickUnit || !pickTypes.length || questionCount<pickTypes.length || isGenerating}
                     className="rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-3 font-bold text-white shadow-sm hover:from-blue-700 hover:to-violet-700 disabled:from-slate-300 disabled:to-slate-300"
                   >
                     {isGenerating ? "AI 出題中..." : "產生題目"}
@@ -431,7 +433,7 @@ export default function QuestionsPage() {
               </div>
             ) : questions.length === 0 ? (
               <div className="rounded-3xl border border-slate-100 bg-slate-50/80 p-6 text-slate-500">
-                尚未建立題目。請先從已分析完成的教材產生題目。
+                尚未建立題目。請先設定上方條件並出題。
               </div>
             ) : filteredQuestions.length === 0 ? (
               <div className="rounded-3xl border border-slate-100 bg-slate-50/80 p-6 text-slate-500">
