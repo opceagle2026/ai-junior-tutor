@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { generateAiText } from "@/lib/aiProvider";
 import { getGeminiErrorMessage } from "@/lib/geminiError";
 import { supabase } from "@/lib/supabaseClient";
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+import { allocation, enforceAllocation, PICK_GRADES, readPick, type PickFacet } from "@/lib/question-picker";
 import {
   isSupportedSubject,
   SUBJECT_UNITS,
@@ -267,25 +270,61 @@ function normalizeQuestion(question: GeneratedQuestion): GeneratedQuestion | nul
   };
 }
 
+async function pickerClient() {
+  const store = await cookies();
+  const client = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {cookies:{getAll:()=>store.getAll(),setAll:(values)=>{for(const {name,value,options} of values) store.set(name,value,options);}}},
+  );
+  const {data:{user},error}=await client.auth.getUser();
+  if(error||!user)return null;
+  const {data:profile,error:profileError}=await client.from("profiles").select("role").eq("id",user.id).maybeSingle();
+  return !profileError && ["admin","teacher"].includes(profile?.role??"")?client:null;
+}
+
+export async function GET() {
+  const client=await pickerClient();
+  if(!client)return NextResponse.json({error:"請以管理帳號登入。"}, {status:403});
+  const unique=new Map<string,PickFacet>();
+  for(let offset=0;offset<10000;offset+=500){
+    const {data,error}=await client.from("sources").select("grade,subject,unit")
+      .eq("status","completed").gt("file_size",0).in("grade",[...PICK_GRADES]).in("subject",[...SUPPORTED_SUBJECTS])
+      .or("extracted_text.not.is.null,summary.not.is.null").order("id").range(offset,offset+499);
+    if(error)return NextResponse.json({error:"目前無法載入選題條件。"}, {status:503});
+    for(const {grade,subject,unit} of data??[]){
+      if(typeof unit!=="string"||!unit.trim()||unit.trim()!==unit||unit.length>120||/[\x00-\x1f\x7f]/.test(unit)||unit==="AI 尚未分析")continue;
+      unique.set(JSON.stringify([grade,subject,unit]),{grade,subject,unit});
+    }
+    if(!data||data.length<500)break;
+  }
+  return NextResponse.json({facets:[...unique.values()]},{headers:{"Cache-Control":"no-store"}});
+}
+
 export async function POST(request: NextRequest) {
+  let isPicker=false;
   try {
     const body = await request.json();
-    const sourceId = body.sourceId;
-    const count = normalizeQuestionCount(body.count ?? 10);
-
-    if (!sourceId) {
-      return NextResponse.json({ error: "缺少 sourceId" }, { status: 400 });
+    isPicker=body.filters!==undefined;
+    const pick = body.filters === undefined ? null : readPick(body.filters,body.count,SUPPORTED_SUBJECTS);
+    if (body.filters !== undefined && (!pick || body.sourceId !== undefined)){
+      return NextResponse.json({ error:"請選擇年級、科目、單元與題型；總題數須不少於已選題型，且最多 30 題。" },{status:400});
     }
-
-    const { data: source, error: sourceError } = await supabase
-      .from("sources")
-      .select("*")
-      .eq("id", sourceId)
-      .single();
-
-    if (sourceError || !source) {
-      throw new Error(sourceError?.message || "找不到教材資料");
+    const count = pick?.count ?? normalizeQuestionCount(body.count ?? 10);
+    const client = pick ? await pickerClient() : supabase;
+    if(!client) return NextResponse.json({error:"請以管理帳號登入。"},{status:403});
+    if(!pick && !body.sourceId)return NextResponse.json({error:"缺少 sourceId"},{status:400});
+    const base=client.from("sources").select("id,grade,subject,unit,knowledge_points,summary,extracted_text");
+    const {data:source,error:sourceError}=await (pick
+      ? base.eq("status","completed").gt("file_size",0).eq("grade",pick.grade).eq("subject",pick.subject).eq("unit",pick.unit)
+        .or("extracted_text.not.is.null,summary.not.is.null").order("created_at",{ascending:false}).order("id").limit(8)
+        .then(({data,error})=>({data:data?.find(row=>row.extracted_text?.trim()||row.summary?.trim())??null,error}))
+      : base.eq("id",body.sourceId).single());
+    if (sourceError) {
+      if(pick)return NextResponse.json({error:"目前無法比對選題條件。"}, {status:503});
+      throw new Error(sourceError.message);
     }
+    if(!source)return NextResponse.json({error:"沒有符合這組條件的已分析資料，未送出 AI 出題。"}, {status:422});
 
     if (!source.extracted_text && !source.summary) {
       throw new Error("這份教材尚未完成 AI 分析，請先執行 AI 分析教材。");
@@ -308,6 +347,7 @@ export async function POST(request: NextRequest) {
       ? source.knowledge_points.join("、")
       : "";
 
+    const targets=pick?allocation(pick.types,pick.count):null;
     const prompt = `
 你是一位熟悉台灣國中課程與國中會考命題方向的家教老師。
 
@@ -325,7 +365,8 @@ ${SUPPORTED_SUBJECTS.join("、")}
 7. 請產生 ${count} 題。
 8. 如果教材內容不足，請產生最貼近教材主題的國中基礎練習題。
 9. 題目文字要清楚，避免只寫「下列何者正確」但沒有情境。
-10. questionType 只能使用：選擇題、填充題、計算題、簡答題。
+10. ${targets ? "題型與題數必須完全符合：" + targets.map(([name,n])=>name+" "+n+" 題").join("、")+"。不得引入未選的題型。" : "questionType 只能使用：選擇題、填充題、計算題、簡答題。"}
+13. ${pick ? "只針對所選單元出題；題幹不得包含教材名稱、出版社、檔名、上傳人、頁碼或管理資訊。":"題幹需完整且可獨立作答。"}
 11. difficulty 只能使用：基礎、中等、進階。
 12. 每題都要有答案與詳解。
 
@@ -380,11 +421,13 @@ ${source.extracted_text || ""}
 
     const text = await generateAiText(prompt);
 
-    const questions = safeJsonParse(text)
+    const candidates = safeJsonParse(text)
       .map(normalizeQuestion)
       .filter((question): question is GeneratedQuestion => question !== null);
 
-    if (!Array.isArray(questions) || questions.length === 0) {
+    const questions=targets?enforceAllocation(candidates,targets):candidates;
+    if(pick&&!questions)return NextResponse.json({error:"AI 未產出符合所選題型及題數的完整題組，沒有寫入題庫。"}, {status:422});
+    if (!questions || questions.length === 0) {
       throw new Error(
         "AI 沒有產生有效題目。請重新產生，或確認教材內容是否足夠。",
       );
@@ -406,7 +449,7 @@ ${source.extracted_text || ""}
       approved: false,
     }));
 
-    const { data, error } = await supabase
+    const { data, error } = await client
       .from("questions")
       .insert(rows)
       .select();
@@ -415,6 +458,7 @@ ${source.extracted_text || ""}
       throw new Error(error.message);
     }
 
+    if(pick)return NextResponse.json({count:data.length});
     return NextResponse.json({
       questions: data,
       count: data.length,
@@ -422,7 +466,7 @@ ${source.extracted_text || ""}
   } catch (error) {
     console.error("Generate questions error:", error);
 
-    const message = getGeminiErrorMessage(error);
+    const message = isPicker ? "出題暫未完成，沒有取得有效題組；請稍後重試。" : getGeminiErrorMessage(error);
 
     return NextResponse.json({ error: message }, { status: 500 });
   }
