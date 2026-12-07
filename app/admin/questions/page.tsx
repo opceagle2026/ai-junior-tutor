@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useEffect, useMemo, useState } from "react";
 import { fetchQuestions, type QuestionItem } from "@/lib/questions";
 import { fetchSources } from "@/lib/sources";
@@ -440,6 +441,7 @@ export default function QuestionsPage() {
               <div className="space-y-4">
                 {filteredQuestions.map((question, index) => {
                   const isDeleting = deletingQuestionId === question.id;
+                  const display = getExamQuestionDisplay(question);
                   const questionTypeStyle = getQuestionTypeStyle(
                     question.question_type,
                   );
@@ -476,10 +478,15 @@ export default function QuestionsPage() {
                           <span className="rounded-full bg-emerald-100 px-3 py-1 font-medium text-emerald-700">
                             {question.difficulty}
                           </span>
+                          {display.label && (
+                            <span className="rounded-full bg-amber-100 px-3 py-1 font-medium text-amber-900">
+                              {display.label}
+                            </span>
+                          )}
                         </div>
 
                         <p className="whitespace-pre-wrap text-base font-bold leading-7 text-slate-900">
-                          {question.question_text}
+                          {display.text}
                         </p>
 
                         {Array.isArray(question.options) &&
