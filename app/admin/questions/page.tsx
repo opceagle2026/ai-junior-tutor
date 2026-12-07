@@ -4,7 +4,7 @@ import Link from "next/link";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useEffect, useMemo, useState } from "react";
 import { fetchQuestions, type QuestionItem } from "@/lib/questions";
-import { PICK_GRADES, PICK_TYPES, type PickFacet, type PickType } from "@/lib/question-picker";
+import { ALL_EXAM_UNITS, EXAM_SCOPE, PICK_GRADES, PICK_TYPES, type PickFacet, type PickType } from "@/lib/question-picker";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
 
 const SUBJECT_FILTERS = ["全部科目", ...SUPPORTED_SUBJECTS] as const;
@@ -12,18 +12,6 @@ const GRADE_FILTERS = ["全部年級", "國一", "國二", "國三"] as const;
 
 type SubjectFilter = (typeof SUBJECT_FILTERS)[number];
 type GradeFilter = (typeof GRADE_FILTERS)[number];
-
-function normalizeQuestionCount(value: number) {
-  if (Number.isNaN(value) || value < 1) {
-    return 1;
-  }
-
-  if (value > 30) {
-    return 30;
-  }
-
-  return Math.floor(value);
-}
 
 function getQuestionTypeStyle(questionType: string) {
   if (questionType === "選擇題") {
@@ -50,13 +38,15 @@ export default function QuestionsPage() {
   const [pickGrade,setPickGrade]=useState("");
   const [pickSubject,setPickSubject]=useState("");
   const [pickUnit,setPickUnit]=useState("");
+  const [counts,setCounts]=useState<Record<PickType,string>>({"選擇題":"10","填充題":"0","計算題":"0","簡答題":"0"});
   const [pickTypes,setPickTypes]=useState<PickType[]>(["選擇題"]);
+  const questionCount=pickTypes.reduce((total,t)=>total+Number(counts[t]||0),0);
+  const validCounts=pickTypes.length>0 && pickTypes.every(t=>/^[0-9]{1,2}$/.test(counts[t])&&Number(counts[t])>=1&&Number(counts[t])<=30) && questionCount<=30;
   const [pickerState,setPickerState]=useState("載入選題條件…");
-  const subjects=[...new Set(facets.filter(x=>x.grade===pickGrade).map(x=>x.subject))];
-  const units=[...new Set(facets.filter(x=>x.grade===pickGrade&&x.subject===pickSubject).map(x=>x.unit))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
+  const subjects=[...new Set(facets.filter(x=>pickGrade===EXAM_SCOPE||x.grade===pickGrade).map(x=>x.subject))];
+  const units=[...new Set(facets.filter(x=>(pickGrade===EXAM_SCOPE||x.grade===pickGrade)&&x.subject===pickSubject).map(x=>x.unit))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
   const pickGrades=PICK_GRADES.filter(g=>facets.some(x=>x.grade===g));
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
-  const [questionCount, setQuestionCount] = useState(10);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isLoadingQuestions, setIsLoadingQuestions] = useState(true);
   const [message, setMessage] = useState("");
@@ -111,7 +101,7 @@ export default function QuestionsPage() {
   }, []);
 
   async function handleGenerate() {
-    if (!pickUnit || !pickGrade || !pickSubject || !pickTypes.length || questionCount<pickTypes.length || isGenerating) return;
+    if (!pickUnit || !pickGrade || !pickSubject || !validCounts || isGenerating) return;
 
     setIsGenerating(true);
     setMessage("");
@@ -124,7 +114,7 @@ export default function QuestionsPage() {
           "X-Question-Picker":"1",
         },
         body: JSON.stringify({
-          filters:{grade:pickGrade,subject:pickSubject,unit:pickUnit,types:pickTypes},
+          filters:{grade:pickGrade,subject:pickSubject,unit:pickUnit,counts:Object.fromEntries(pickTypes.map(t=>[t,Number(counts[t])]))},
           count: questionCount,
         }),
       });
@@ -300,7 +290,7 @@ export default function QuestionsPage() {
               <div className="grid gap-3 sm:grid-cols-3">
                 <label className="grid gap-1 text-sm font-bold">年級
                   <select value={pickGrade} onChange={e=>{setPickGrade(e.target.value);setPickSubject("");setPickUnit("");}} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                    <option value="">請選年級</option>{pickGrades.map(g=><option key={g}>{g}</option>)}
+                    <option value="">請選年級</option><option>{EXAM_SCOPE}</option>{pickGrades.map(g=><option key={g}>{g}</option>)}
                   </select>
                 </label>
                 <label className="grid gap-1 text-sm font-bold">科目
@@ -310,43 +300,34 @@ export default function QuestionsPage() {
                 </label>
                 <label className="grid gap-1 text-sm font-bold">單元
                   <select value={pickUnit} disabled={!pickSubject} onChange={e=>setPickUnit(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                    <option value="">請選單元</option>{units.map(v=><option key={v}>{v}</option>)}
+                    <option value="">請選單元</option>{pickGrade===EXAM_SCOPE&&<option>{ALL_EXAM_UNITS}</option>}{units.map(v=><option key={v}>{v}</option>)}
                   </select>
                 </label>
               </div>
               <fieldset>
-                <legend className="mb-2 text-sm font-bold">題型（可複選）</legend>
-                <div className="flex flex-wrap gap-3">{PICK_TYPES.map(v=><label key={v} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={pickTypes.includes(v)} onChange={e=>setPickTypes(previous=>e.target.checked?[...previous,v]:previous.filter(x=>x!==v))}/>{v}
-                </label>)}</div>
-                {questionCount<pickTypes.length&&<p className="mt-2 text-xs text-amber-800">總題數不能少於已選題型數。</p>}
+                <legend className="mb-2 text-sm font-bold">題型與題數（可複選）</legend>
+                <div className="grid gap-2 sm:grid-cols-2">{PICK_TYPES.map(v=><div key={v} className="flex items-center gap-2 text-sm">
+                  <label className="flex min-w-[5.2rem] items-center gap-2">
+                    <input type="checkbox" checked={pickTypes.includes(v)} onChange={e=>{
+                      const checked=e.currentTarget.checked;
+                      setPickTypes(previous=>checked?[...previous,v]:previous.filter(x=>x!==v));
+                      setCounts(previous=>({...previous,[v]:checked?"1":"0"}));
+                    }}/>{v}
+                  </label>
+                  <input aria-label={v+"題數"} type="number" min={pickTypes.includes(v)?1:0} max={30} step={1} value={counts[v]}
+                    disabled={!pickTypes.includes(v)} onChange={e=>{const value=e.currentTarget.value;setCounts(previous=>({...previous,[v]:value}));}}
+                    className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 disabled:bg-slate-100"/>
+                  <span aria-hidden="true">題</span>
+                </div>)}</div>
+                <p className="mt-2 text-sm text-slate-600" aria-live="polite">合計 {Number.isFinite(questionCount)?questionCount:0} 題，最多 30 題。{!validCounts&&" 已勾選的題型至少填 1 題。"}</p>
               </fieldset>
 
-              <div className="grid gap-4 sm:grid-cols-[180px_1fr] sm:items-end">
-                <label className="flex flex-col gap-2">
-                  <span className="text-sm font-bold text-slate-700">
-                    題數
-                  </span>
-
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    value={questionCount}
-                    onChange={(event) =>
-                      setQuestionCount(
-                        normalizeQuestionCount(Number(event.target.value)),
-                      )
-                    }
-                    className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
-                  />
-                </label>
-
+              <div className="grid gap-4">
                 <div className="flex flex-wrap gap-3">
                   <button
                     type="button"
                     onClick={handleGenerate}
-                    disabled={!pickUnit || !pickTypes.length || questionCount<pickTypes.length || isGenerating}
+                    disabled={!pickUnit || !validCounts || isGenerating}
                     className="rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-3 font-bold text-white shadow-sm hover:from-blue-700 hover:to-violet-700 disabled:from-slate-300 disabled:to-slate-300"
                   >
                     {isGenerating ? "AI 出題中..." : "產生題目"}
