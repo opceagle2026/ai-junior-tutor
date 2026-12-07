@@ -458,6 +458,12 @@ export default async function Home() {
           )}
         </section>
 
+        <section aria-labelledby="question-source-notice" className="rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm leading-7 text-slate-700">
+          <h2 id="question-source-notice" className="font-bold text-slate-900">題庫來源與使用聲明</h2>
+          <p>本題庫收錄的原題來自網路公開資料，包括考試主辦單位、學校及其他教育平台公開的試題或索引。本系統目前供非營利學習與自我評量使用。原題和自編題、原始答案和本系統解析分開標示。</p>
+          <p>公開可查不代表可以任意轉載。第三方圖文、影音與解析仍依原來源的使用條件處理；未確認可收錄的內容僅提供原始連結。如發現出處標示錯誤或內容有疑義，請透過 <Link href="/feedback" className="font-bold text-sky-800 underline">意見回饋</Link> 告知，我們會核對並視情況更正或移除。</p>
+        </section>
+
         <footer className="pt-2 text-center text-sm text-slate-500">
           AI 國中家教題庫 MVP：教材、題庫、測驗、錯題複習與學習統計。
         </footer>
