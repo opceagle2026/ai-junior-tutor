@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 const ADMIN_ROLES = ["admin", "teacher"];
 
 const STUDENT_PROTECTED_PATHS = [
+  "/upload",
   "/practice",
   "/wrong-answers",
   "/wrong-review",
@@ -141,6 +142,7 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     "/admin/:path*",
+    "/upload",
     "/login",
     "/not-authorized",
     "/practice/:path*",
