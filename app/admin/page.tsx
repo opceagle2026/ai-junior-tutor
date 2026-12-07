@@ -8,6 +8,15 @@ import type { SourceItem } from "@/types/sources";
 
 const adminCards = [
   {
+    href: "/admin/exam-catalog",
+    icon: "📚",
+    title: "國中試題蒐整中心",
+    description: "依年份、學校與考試種類查找公開試題來源；只索引，不自動匯入。",
+    action: "查看試題來源 →",
+    iconClass: "from-indigo-400 to-sky-500",
+    actionClass: "text-indigo-700",
+  },
+  {
     href: "/admin/sources",
     icon: "🗂️",
     title: "教材管理",
