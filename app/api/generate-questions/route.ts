@@ -4,7 +4,7 @@ import { getGeminiErrorMessage } from "@/lib/geminiError";
 import { supabase } from "@/lib/supabaseClient";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
-import { ALL_EXAM_UNITS, EXAM_SCOPE, enforceAllocation, PICK_GRADES, readPick, targetCounts, type PickFacet } from "@/lib/question-picker";
+import { ALL_EXAM_UNITS, EXAM_SCOPE, enforceAllocation, PICK_GRADES, questionFingerprint, readPick, targetCounts, type PickFacet } from "@/lib/question-picker";
 import {
   isSupportedSubject,
   SUBJECT_UNITS,
@@ -309,7 +309,7 @@ export async function POST(request: NextRequest) {
     isPicker=body.filters!==undefined;
     const pick = body.filters === undefined ? null : readPick(body.filters,body.count,SUPPORTED_SUBJECTS);
     if (body.filters !== undefined && (!pick || body.sourceId !== undefined)){
-      return NextResponse.json({ error:"請選擇年級、科目、單元並填各題型題數；至少 1 題，合計最多 30 題。" },{status:400});
+      return NextResponse.json({ error:"請選擇年級、科目、單元並填各題型題數；各題型須填正整數，每批最多 30 題；大量出題由系統分批。" },{status:400});
     }
     const count = pick?.count ?? normalizeQuestionCount(body.count ?? 10);
     const client = pick ? await pickerClient() : supabase;
@@ -367,6 +367,11 @@ export async function POST(request: NextRequest) {
 ${source.summary || ""}
 教材主要文字：
 ${source.extracted_text || ""}`;
+    const prior = pick ? await client.from("questions").select("question_text").in("source_id",materials.map(item=>item.id))
+      .not("question_text","is",null).order("created_at",{ascending:false}).limit(60):null;
+    if(prior?.error)return NextResponse.json({error:"目前無法檢查既有題目，本批未出題。"}, {status:503});
+    const past=[...new Set((prior?.data??[]).map(row=>row.question_text).filter((s):s is string=>typeof s==="string"&&!!s.trim()))];
+    const usedStems=new Set(past.map(questionFingerprint));
     const prompt = `
 你是一位熟悉台灣國中課程與國中會考命題方向的家教老師。
 
@@ -412,6 +417,7 @@ ${subject}
 本教材科目的常見單元：
 ${suggestedUnits}
 
+${past.length ? "以下為已存在的題幹，不得重複或只改數值後照抄：\n"+past.slice(0,35).map(x=>x.slice(0,100)).join("\n") : ""}
 請只回傳 JSON array，不要加入任何說明、markdown 或 code fence。
 
 每一題格式如下：
@@ -441,7 +447,7 @@ ${materialText}
       })
       .filter(question => question !== null);
 
-    const questions=targets?enforceAllocation(candidates,targets):candidates;
+    const questions=targets?enforceAllocation(candidates.filter(q=>!usedStems.has(questionFingerprint(q.questionText))),targets):candidates;
     if(pick&&!questions)return NextResponse.json({error:"AI 未產出符合所選題型及題數的完整題組，沒有寫入題庫。"}, {status:422});
     if(exam&&questions&&new Set(questions.map(q=>sourceByKey.get(q.materialKey??"")?.grade)).size<neededGrades){
       return NextResponse.json({error:"AI 題組未涵蓋足夠的可用年級，沒有寫入題庫。"}, {status:422});
