@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabase } from "@/lib/supabaseClient";
+import { getTutorEditorSession } from "@/lib/tutor-editor-session";
 
 export async function POST(request: NextRequest) {
+  const gate = await getTutorEditorSession();
+  if (gate.response) return gate.response;
+  const supabase = gate.client;
+
   try {
     const body = await request.json();
     const questionId = body.questionId;
@@ -10,23 +14,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "缺少 questionId" }, { status: 400 });
     }
 
-    const { error: wrongAnswerError } = await supabase
-      .from("wrong_answers")
-      .delete()
-      .eq("question_id", questionId);
-
-    if (wrongAnswerError) {
-      throw new Error(wrongAnswerError.message);
-    }
-
-    const { error: questionError } = await supabase
-      .from("questions")
-      .delete()
-      .eq("id", questionId);
-
-    if (questionError) {
-      throw new Error(questionError.message);
-    }
+    const {data:removed,error}=await supabase.rpc("delete_tutor_question_checked",{target_question:questionId});
+    if(error)throw new Error(error.message);
+    if(removed!==true)return NextResponse.json({error:"找不到指定題目。"}, {status:404});
 
     return NextResponse.json({
       ok: true,
