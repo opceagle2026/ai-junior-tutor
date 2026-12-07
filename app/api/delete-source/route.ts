@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SOURCE_FILES_BUCKET } from "@/types/sources";
-import { supabase } from "@/lib/supabaseClient";
+import { getTutorEditorSession } from "@/lib/tutor-editor-session";
 
 type QuestionRow = {
   id: string;
 };
 
 export async function POST(request: NextRequest) {
+  const gate = await getTutorEditorSession();
+  if (gate.response) return gate.response;
+  const supabase = gate.client;
+
   try {
     const body = await request.json();
     const sourceId = body.sourceId;
