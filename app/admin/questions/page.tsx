@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchQuestions, type QuestionItem } from "@/lib/questions";
-import { ALL_EXAM_UNITS, EXAM_SCOPE, PICK_GRADES, PICK_TYPES, type PickFacet, type PickType } from "@/lib/question-picker";
+import { ALL_EXAM_UNITS, batchQuestionCounts, EXAM_SCOPE, GENERATION_BATCH_SIZE, PICK_GRADES, PICK_TYPES, sumCounts, type PickFacet, type PickType } from "@/lib/question-picker";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
 
 const SUBJECT_FILTERS = ["全部科目", ...SUPPORTED_SUBJECTS] as const;
@@ -40,8 +40,13 @@ export default function QuestionsPage() {
   const [pickUnit,setPickUnit]=useState("");
   const [counts,setCounts]=useState<Record<PickType,string>>({"選擇題":"10","填充題":"0","計算題":"0","簡答題":"0"});
   const [pickTypes,setPickTypes]=useState<PickType[]>(["選擇題"]);
-  const questionCount=pickTypes.reduce((total,t)=>total+Number(counts[t]||0),0);
-  const validCounts=pickTypes.length>0 && pickTypes.every(t=>/^[0-9]{1,2}$/.test(counts[t])&&Number(counts[t])>=1&&Number(counts[t])<=30) && questionCount<=30;
+  const requestedCounts=Object.fromEntries(pickTypes.map(t=>[t,Number(counts[t])])) as Partial<Record<PickType,number>>;
+  const questionCount=sumCounts(requestedCounts);
+  const validCounts=questionCount!==null&&questionCount>0&&pickTypes.every(t=>/^[0-9]+$/.test(counts[t])&&Number.isSafeInteger(Number(counts[t]))&&Number(counts[t])>=1);
+  const stopAfterBatch=useRef(false);
+  const generationBusy=useRef(false);
+  const [stopping,setStopping]=useState(false);
+  const [batchProgress,setBatchProgress]=useState("");
   const [pickerState,setPickerState]=useState("載入選題條件…");
   const subjects=[...new Set(facets.filter(x=>pickGrade===EXAM_SCOPE||x.grade===pickGrade).map(x=>x.subject))];
   const units=[...new Set(facets.filter(x=>(pickGrade===EXAM_SCOPE||x.grade===pickGrade)&&x.subject===pickSubject).map(x=>x.unit))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
@@ -101,36 +106,42 @@ export default function QuestionsPage() {
   }, []);
 
   async function handleGenerate() {
-    if (!pickUnit || !pickGrade || !pickSubject || !validCounts || isGenerating) return;
-
+    if (!pickUnit || !pickGrade || !pickSubject || !validCounts || !questionCount || generationBusy.current) return;
+    generationBusy.current=true;
+    stopAfterBatch.current=false;
+    setStopping(false);
     setIsGenerating(true);
     setMessage("");
-
+    setBatchProgress(`已完成 0／${questionCount} 題。`);
+    const plan={...requestedCounts};
+    let completed=0;
+    let batchNo=0;
+    let uncertain=false;
     try {
-      const response = await fetch("/api/generate-questions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Question-Picker":"1",
-        },
-        body: JSON.stringify({
-          filters:{grade:pickGrade,subject:pickSubject,unit:pickUnit,counts:Object.fromEntries(pickTypes.map(t=>[t,Number(counts[t])]))},
-          count: questionCount,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "產生題目失敗");
+      for(const batch of batchQuestionCounts(plan)){
+        if(stopAfterBatch.current)break;
+        batchNo++;
+        uncertain=true;
+        const response=await fetch("/api/generate-questions",{
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({filters:{grade:pickGrade,subject:pickSubject,unit:pickUnit,counts:batch.counts},count:batch.count}),
+        });
+        const result=await response.json();
+        uncertain=!response.ok&&response.status>=500;
+        if(!response.ok)throw Error(result.error || "本批出題失敗。");
+        if(result.count!==batch.count){uncertain=true;throw Error("回傳題數與預期不符。");}
+        uncertain=false;
+        completed+=result.count;
+        setBatchProgress(`已完成 ${completed}／${questionCount} 題。`);
       }
-
-      setMessage(`成功建立 ${result.count} 題`);
-      await loadQuestions();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "產生題目失敗");
+      setMessage(completed===questionCount?`成功建立 ${completed} 題。`:`已停止，保留已完成的 ${completed} 題。`);
+    } catch(error){
+      const why=error instanceof Error?error.message:"出題暫停。";
+      setMessage(`第 ${batchNo} 批中止，已確認完成 ${completed}／${questionCount} 題。${why}${uncertain?"本批結果尚未確認，請刷新題庫後再重試。":""}`);
     } finally {
-      setIsGenerating(false);
+      generationBusy.current=false;
+      setIsGenerating(false);setStopping(false);
+      if(completed||uncertain) await loadQuestions();
     }
   }
 
@@ -281,7 +292,7 @@ export default function QuestionsPage() {
               </h2>
 
               <p className="text-sm leading-6 text-slate-600">
-                選擇出題條件，單次最多 30 題。
+                選擇出題條件；較多題目會分批處理。
               </p>
             </div>
 
@@ -314,12 +325,12 @@ export default function QuestionsPage() {
                       setCounts(previous=>({...previous,[v]:checked?"1":"0"}));
                     }}/>{v}
                   </label>
-                  <input aria-label={v+"題數"} type="number" min={pickTypes.includes(v)?1:0} max={30} step={1} value={counts[v]}
+                  <input aria-label={v+"題數"} type="number" min={pickTypes.includes(v)?1:0} step={1} value={counts[v]}
                     disabled={!pickTypes.includes(v)} onChange={e=>{const value=e.currentTarget.value;setCounts(previous=>({...previous,[v]:value}));}}
                     className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 disabled:bg-slate-100"/>
                   <span aria-hidden="true">題</span>
                 </div>)}</div>
-                <p className="mt-2 text-sm text-slate-600" aria-live="polite">合計 {Number.isFinite(questionCount)?questionCount:0} 題，最多 30 題。{!validCounts&&" 已勾選的題型至少填 1 題。"}</p>
+                <p className="mt-2 text-sm text-slate-600" aria-live="polite">合計 {questionCount??0} 題。{questionCount!==null&&questionCount>GENERATION_BATCH_SIZE&&" 系統會分批出題；請保持本頁開啟。"}{!validCounts&&" 已勾選的題型至少填 1 題。"}</p>
               </fieldset>
 
               <div className="grid gap-4">
@@ -332,6 +343,11 @@ export default function QuestionsPage() {
                   >
                     {isGenerating ? "AI 出題中..." : "產生題目"}
                   </button>
+                  {isGenerating&&<button type="button" disabled={stopping} onClick={()=>{stopAfterBatch.current=true;setStopping(true);}}
+                    className="rounded-full border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 disabled:opacity-50">
+                    {stopping?"本批完成後停止…":"完成本批後停止"}
+                  </button>}
+                  {batchProgress&&<p className="self-center text-sm text-slate-600" role="status">{batchProgress}</p>}
 
                   <button
                     type="button"
