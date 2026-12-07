@@ -9,6 +9,7 @@ export type QuestionItem = {
   question_type: string;
   difficulty: string;
   question_text: string;
+  tags?: string[] | null;
   options: string[] | null;
   answer: string;
   explanation: string;
