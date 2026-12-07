@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { RemediationLinks } from "@/components/RemediationLinks";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
@@ -391,6 +392,8 @@ export default function WrongAnswersPage() {
                       {item.explanation}
                     </p>
                   </div>
+
+                  <RemediationLinks question={item} />
 
                   <button
                     type="button"
