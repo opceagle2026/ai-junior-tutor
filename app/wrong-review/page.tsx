@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { RemediationLinks } from "@/components/RemediationLinks";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -596,6 +597,8 @@ export default function WrongReviewPage() {
                                 {item.explanation}
                               </p>
                             </div>
+
+                            <RemediationLinks question={item} />
                           </>
                         )}
                       </div>
