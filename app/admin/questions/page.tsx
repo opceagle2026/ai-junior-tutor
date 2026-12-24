@@ -3,12 +3,15 @@
 import Link from "next/link";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { countLabels, getLearningTags } from "@/lib/question-labels";
 import { fetchQuestions, type QuestionItem } from "@/lib/questions";
 import { ALL_EXAM_UNITS, batchQuestionCounts, EXAM_SCOPE, GENERATION_BATCH_SIZE, PICK_GRADES, PICK_TYPES, sumCounts, type PickFacet, type PickType } from "@/lib/question-picker";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
 
 const SUBJECT_FILTERS = ["全部科目", ...SUPPORTED_SUBJECTS] as const;
 const GRADE_FILTERS = ["全部年級", "國一", "國二", "國三"] as const;
+
+const NO_TAG = "__untagged__";
 
 type SubjectFilter = (typeof SUBJECT_FILTERS)[number];
 type GradeFilter = (typeof GRADE_FILTERS)[number];
@@ -63,8 +66,10 @@ export default function QuestionsPage() {
   const [subjectFilter, setSubjectFilter] =
     useState<SubjectFilter>("全部科目");
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>("全部年級");
+  const [unitFilter, setUnitFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
 
-  const filteredQuestions = useMemo(() => {
+  const scopedQuestions = useMemo(() => {
     return questions.filter((question) => {
       const matchesSubject =
         subjectFilter === "全部科目" || question.subject === subjectFilter;
@@ -75,6 +80,38 @@ export default function QuestionsPage() {
       return matchesSubject && matchesGrade;
     });
   }, [questions, subjectFilter, gradeFilter]);
+  const unitOptions = useMemo(
+    () =>
+      countLabels(
+        scopedQuestions.map((question) => question.unit).filter(Boolean),
+      ).sort((a, b) => a[0].localeCompare(b[0], "zh-Hant")),
+    [scopedQuestions],
+  );
+  const unitQuestions = useMemo(
+    () =>
+      scopedQuestions.filter(
+        (question) => !unitFilter || question.unit === unitFilter,
+      ),
+    [scopedQuestions, unitFilter],
+  );
+  const tagOptions = useMemo(
+    () => countLabels(unitQuestions.flatMap(getLearningTags)),
+    [unitQuestions],
+  );
+  const untaggedCount = unitQuestions.filter(
+    (question) => getLearningTags(question).length === 0,
+  ).length;
+  const filteredQuestions = useMemo(
+    () =>
+      unitQuestions.filter((question) => {
+        if (!tagFilter) return true;
+        const tags = getLearningTags(question);
+        return tagFilter === NO_TAG
+          ? tags.length === 0
+          : tags.includes(tagFilter);
+      }),
+    [unitQuestions, tagFilter],
+  );
 
   async function loadQuestions() {
     setIsLoadingQuestions(true);
@@ -390,9 +427,11 @@ export default function QuestionsPage() {
                   </span>
                   <select
                     value={subjectFilter}
-                    onChange={(event) =>
-                      setSubjectFilter(event.target.value as SubjectFilter)
-                    }
+                    onChange={(event) => {
+                      setSubjectFilter(event.target.value as SubjectFilter);
+                      setUnitFilter("");
+                      setTagFilter("");
+                    }}
                     className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
                   >
                     {SUBJECT_FILTERS.map((subject) => (
@@ -409,14 +448,60 @@ export default function QuestionsPage() {
                   </span>
                   <select
                     value={gradeFilter}
-                    onChange={(event) =>
-                      setGradeFilter(event.target.value as GradeFilter)
-                    }
+                    onChange={(event) => {
+                      setGradeFilter(event.target.value as GradeFilter);
+                      setUnitFilter("");
+                      setTagFilter("");
+                    }}
                     className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
                   >
                     {GRADE_FILTERS.map((grade) => (
                       <option key={grade} value={grade}>
                         {grade}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex min-w-0 flex-col gap-2">
+                  <span className="text-sm font-bold text-slate-700">
+                    單元
+                  </span>
+                  <select
+                    value={unitFilter}
+                    onChange={(event) => {
+                      setUnitFilter(event.target.value);
+                      setTagFilter("");
+                    }}
+                    className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
+                  >
+                    <option value="">全部單元</option>
+                    {unitOptions.map(([label, count]) => (
+                      <option key={label} value={label}>
+                        {label}（{count} 題）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex min-w-0 flex-col gap-2">
+                  <span className="text-sm font-bold text-slate-700">
+                    標籤
+                  </span>
+                  <select
+                    value={tagFilter}
+                    onChange={(event) => setTagFilter(event.target.value)}
+                    className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
+                  >
+                    <option value="">全部標籤</option>
+                    {untaggedCount > 0 && (
+                      <option value={NO_TAG}>
+                        未標注標籤（{untaggedCount} 題）
+                      </option>
+                    )}
+                    {tagOptions.map(([label, count]) => (
+                      <option key={label} value={label}>
+                        {label}（{count} 題）
                       </option>
                     ))}
                   </select>
@@ -482,6 +567,19 @@ export default function QuestionsPage() {
                               {display.label}
                             </span>
                           )}
+                          {getLearningTags(question).length === 0 && (
+                            <span className="rounded-full bg-red-50 px-3 py-1 font-medium text-red-700">
+                              未標注標籤
+                            </span>
+                          )}
+                          {getLearningTags(question).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-full bg-rose-50 px-3 py-1 font-medium text-rose-700"
+                            >
+                              # {tag}
+                            </span>
+                          ))}
                         </div>
 
                         <p className="whitespace-pre-wrap text-base font-bold leading-7 text-slate-900">

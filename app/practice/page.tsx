@@ -3,11 +3,18 @@
 import Link from "next/link";
 import { RemediationLinks } from "@/components/RemediationLinks";
 import { getExamQuestionDisplay } from "@/lib/exam-origin-badge";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  fetchPracticeIndex,
   fetchPracticeQuestions,
+  type PracticeIndexItem,
   type QuestionTypeCounts,
 } from "@/lib/practice";
+import {
+  countLabels,
+  getQuestionTags,
+  getTagsBeforeSubmit,
+} from "@/lib/question-labels";
 import type { QuestionItem } from "@/lib/questions";
 import { saveWrongAnswer } from "@/lib/wrongAnswers";
 import { SUPPORTED_SUBJECTS } from "@/types/subjects";
@@ -402,6 +409,28 @@ export default function PracticePage() {
   const [subjectFilter, setSubjectFilter] =
     useState<SubjectFilter>("全部科目");
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>("全部年級");
+  const [unitFilter, setUnitFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [practiceIndex, setPracticeIndex] = useState<
+    PracticeIndexItem[] | null
+  >(null);
+  const [indexFailed, setIndexFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    fetchPracticeIndex()
+      .then((items) => {
+        if (active) setPracticeIndex(items);
+      })
+      .catch(() => {
+        if (active) setIndexFailed(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmittingAnswers, setIsSubmittingAnswers] = useState(false);
@@ -418,8 +447,41 @@ export default function PracticePage() {
   const allowedQuestionTypes = getAllowedQuestionTypes(subjectFilter);
   const selectedTotalQuestionCount = getTotalQuestionCount(questionTypeCounts);
 
+  const scopedItems = useMemo(
+    () =>
+      (practiceIndex ?? []).filter(
+        (item) =>
+          (subjectFilter === "全部科目" || item.subject === subjectFilter) &&
+          (gradeFilter === "全部年級" || item.grade === gradeFilter),
+      ),
+    [practiceIndex, subjectFilter, gradeFilter],
+  );
+  const unitOptions = useMemo(
+    () =>
+      countLabels(scopedItems.map((item) => item.unit).filter(Boolean)).sort(
+        (a, b) => a[0].localeCompare(b[0], "zh-Hant"),
+      ),
+    [scopedItems],
+  );
+  const unitItems = useMemo(
+    () =>
+      scopedItems.filter((item) => !unitFilter || item.unit === unitFilter),
+    [scopedItems, unitFilter],
+  );
+  const tagOptions = useMemo(
+    () => countLabels(unitItems.flatMap((item) => item.labels)),
+    [unitItems],
+  );
+  const candidates = useMemo(
+    () =>
+      unitItems.filter((item) => !tagFilter || item.labels.includes(tagFilter)),
+    [unitItems, tagFilter],
+  );
+
   function handleSubjectFilterChange(value: SubjectFilter) {
     setSubjectFilter(value);
+    setUnitFilter("");
+    setTagFilter("");
     setQuestions([]);
     setAnswers({});
     setTutorHints({});
@@ -471,13 +533,14 @@ export default function PracticePage() {
         subject: subjectFilter,
         grade: gradeFilter,
         questionTypeCounts,
+        candidates: practiceIndex ? candidates : undefined,
       });
 
       setQuestions(data);
 
       if (data.length === 0) {
         setMessage(
-          "目前沒有符合科目、年級與題型條件的題目，請先到題庫管理產生題目。",
+          "目前沒有符合條件的題目，請換一個單元、標籤或題型。",
         );
       } else if (data.length < selectedTotalQuestionCount) {
         setMessage(
@@ -694,7 +757,7 @@ export default function PracticePage() {
               </h1>
 
               <p className="mt-4 max-w-2xl text-base leading-8 text-slate-600">
-                依科目、年級與題型從題庫抽題練習。作答後系統會立即批改，簡答題會在需要時交由 AI 判斷語意是否正確。
+                依科目、年級、單元、標籤與題型從題庫抽題練習。作答後系統會立即批改，簡答題會在需要時交由 AI 判斷語意是否正確。
               </p>
             </div>
 
@@ -739,9 +802,11 @@ export default function PracticePage() {
                 <span className="text-sm font-bold text-slate-700">年級</span>
                 <select
                   value={gradeFilter}
-                  onChange={(event) =>
-                    setGradeFilter(event.target.value as GradeFilter)
-                  }
+                  onChange={(event) => {
+                    setGradeFilter(event.target.value as GradeFilter);
+                    setUnitFilter("");
+                    setTagFilter("");
+                  }}
                   className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
                 >
                   {GRADE_FILTERS.map((grade) => (
@@ -751,6 +816,65 @@ export default function PracticePage() {
                   ))}
                 </select>
               </label>
+
+              <label className="flex min-w-0 flex-col gap-2">
+                <span className="text-sm font-bold text-slate-700">單元</span>
+                <select
+                  value={unitFilter}
+                  disabled={!practiceIndex}
+                  onChange={(event) => {
+                    setUnitFilter(event.target.value);
+                    setTagFilter("");
+                  }}
+                  className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-100"
+                >
+                  <option value="">全部單元</option>
+                  {unitOptions.map(([label, count]) => (
+                    <option key={label} value={label}>
+                      {label}（{count} 題）
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex min-w-0 flex-col gap-2">
+                <span className="text-sm font-bold text-slate-700">標籤</span>
+                <select
+                  value={tagFilter}
+                  disabled={!practiceIndex}
+                  onChange={(event) => setTagFilter(event.target.value)}
+                  className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-100"
+                >
+                  <option value="">全部標籤</option>
+                  {tagOptions.map(([label, count]) => (
+                    <option key={label} value={label}>
+                      {label}（{count} 題）
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <p
+                className="text-xs leading-5 text-slate-500 sm:col-span-2"
+                role="status"
+              >
+                {practiceIndex
+                  ? `符合條件：${ALL_QUESTION_TYPES.filter((type) =>
+                      allowedQuestionTypes.includes(type),
+                    )
+                      .map(
+                        (type) =>
+                          `${type} ${
+                            candidates.filter(
+                              (item) => item.question_type === type,
+                            ).length
+                          } 題`,
+                      )
+                      .join("、")}`
+                  : indexFailed
+                    ? "單元與標籤暫時無法載入，仍可依科目與年級測驗。"
+                    : "正在載入單元與標籤…"}
+              </p>
             </div>
 
             <div className="rounded-3xl bg-slate-50/80 p-4">
@@ -971,6 +1095,17 @@ export default function PracticePage() {
                           {display.label}
                         </span>
                       )}
+                      {(isSubmitted
+                        ? getQuestionTags(question)
+                        : getTagsBeforeSubmit(question)
+                      ).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full bg-rose-50 px-3 py-1 font-medium text-rose-700"
+                        >
+                          # {tag}
+                        </span>
+                      ))}
                     </div>
 
                     <p className="whitespace-pre-wrap text-lg font-bold leading-8 text-slate-900">
