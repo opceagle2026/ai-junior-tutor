@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabaseClient";
+import { getQuestionTags } from "@/lib/question-labels";
 import type { QuestionItem } from "@/lib/questions";
 
 export type QuestionTypeCounts = {
@@ -13,12 +14,80 @@ type FetchPracticeQuestionsOptions = {
   subject?: string;
   grade?: string;
   questionTypeCounts?: QuestionTypeCounts;
+  /** 已依單元與標籤篩選的候選題目；有提供時從全部候選中抽題。 */
+  candidates?: PracticeIndexItem[];
 };
+
+export type PracticeIndexItem = Pick<
+  QuestionItem,
+  "id" | "subject" | "grade" | "unit" | "question_type"
+> & { labels: string[] };
+
+const INDEX_PAGE_SIZE = 1000;
+
+/** 讀取選單需要的欄位，分頁讀完全部題目，不含題目與答案。 */
+export async function fetchPracticeIndex(): Promise<PracticeIndexItem[]> {
+  const items: PracticeIndexItem[] = [];
+
+  for (let from = 0; ; ) {
+    const { data, error } = await supabase
+      .from("questions")
+      .select("id,subject,grade,unit,question_type,tags,knowledge_point")
+      .order("id")
+      .range(from, from + INDEX_PAGE_SIZE - 1);
+
+    if (error) throw error;
+    if (!data || data.length === 0) return items;
+
+    data.forEach((row) =>
+      items.push({
+        id: row.id,
+        subject: row.subject,
+        grade: row.grade,
+        unit: (row.unit ?? "").trim(),
+        question_type: row.question_type,
+        labels: getQuestionTags(row),
+      }),
+    );
+    from += data.length;
+  }
+}
+
+async function fetchFromCandidates(
+  candidates: PracticeIndexItem[],
+  counts: QuestionTypeCounts,
+): Promise<QuestionItem[]> {
+  const ids = QUESTION_TYPES.flatMap((questionType) =>
+    shuffleItems(
+      candidates.filter((item) => item.question_type === questionType),
+    )
+      .slice(0, normalizeCount(counts[questionType]))
+      .map((item) => item.id),
+  );
+
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabase
+    .from("questions")
+    .select("*")
+    .in("id", ids);
+
+  if (error) throw error;
+
+  return shuffleItems(data as QuestionItem[]);
+}
 
 const QUESTION_TYPES = ["選擇題", "填充題", "計算題", "簡答題"] as const;
 
 function shuffleItems<T>(items: T[]): T[] {
-  return [...items].sort(() => Math.random() - 0.5);
+  const result = [...items];
+
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const other = Math.floor(Math.random() * (index + 1));
+    [result[index], result[other]] = [result[other], result[index]];
+  }
+
+  return result;
 }
 
 function normalizeCount(value: unknown): number {
@@ -93,6 +162,13 @@ export async function fetchPracticeQuestions(
 
     if (totalCount === 0) {
       return [];
+    }
+
+    if (normalizedOptions.candidates) {
+      return fetchFromCandidates(
+        normalizedOptions.candidates,
+        questionTypeCounts,
+      );
     }
 
     const questionGroups = await Promise.all(
